@@ -1,0 +1,72 @@
+# app and horizon share one image and one bind mount; only the command differs.
+x-php: &php
+  build: ./docker/php
+  image: laravel-redis-lab-php
+  # Host user, so vendor/ and storage/ files are not left owned by root (`make` exports UID/GID).
+  user: "${UID:-1000}:${GID:-1000}"
+  volumes:
+    - .:/var/www/html
+  depends_on:
+    redis:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+services:
+  app:
+    <<: *php
+    command: php artisan serve --host=0.0.0.0 --port=8000
+    ports:
+      - "8000:8000"
+
+  # Horizon is the supervisor of the workers; it loads the code once, so after changing a job
+  # run `php artisan horizon:terminate` (or restart this service).
+  horizon:
+    <<: *php
+    command: php artisan horizon
+
+  # Runs the scheduled tasks (routes/console.php) once a minute; today: horizon:snapshot.
+  scheduler:
+    <<: *php
+    command: php artisan schedule:work
+
+  # --appendonly yes: AOF on, so queued jobs survive a restart (see the persistence notes).
+  redis:
+    image: redis:7
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
+  redisinsight:
+    image: redis/redisinsight:3.8
+    volumes:
+      - redisinsight-data:/data
+    ports:
+      - "127.0.0.1:5540:5540"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${DB_DATABASE}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME} -d ${DB_DATABASE}"]
+      interval: 5s
+      retries: 5
+
+volumes:
+  redis-data:
+  pg-data:
+  redisinsight-data:
